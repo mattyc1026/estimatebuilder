@@ -240,6 +240,15 @@ body{font-family:'DM Sans',sans-serif;background:var(--gray);color:var(--text);m
 
 .hide-toggle{display:flex;align-items:center;gap:6px;font-size:0.78rem;color:var(--muted);flex:1 1 100%;margin-top:2px}
 .hide-toggle input{width:16px;height:16px;flex-shrink:0}
+.hsSet,.hsBar,.hsBulk{flex-wrap:wrap;column-gap:12px;row-gap:6px}
+.hsSet label,.hsBar label{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;cursor:pointer}
+.hsSet .hsLbl,.hsBar .hsLbl{font-weight:700}
+.hsPick{padding-right:10px;margin-right:2px;border-right:1px solid var(--line)}
+.hsBar{display:flex;align-items:center;font-size:0.8rem;color:var(--muted);padding:9px 12px;margin:0 0 10px;border:1.5px dashed var(--line);border-radius:10px}
+.hsBar[hidden],.hsBulk[hidden]{display:none}
+.hsBulk{display:inline-flex;align-items:center}
+.hsCount{font-weight:700;color:var(--blue,#1f3a68)}
+.hsBar input{width:16px;height:16px;flex-shrink:0}
 
 .hdr-total.pos{background:var(--accent)}
 .hdr-total.neg{background:var(--green)}
@@ -1039,6 +1048,7 @@ body.pdf-capturing .pdf-toolbar,body.pdf-capturing .pdf-hint{display:none!import
   <div class="card">
     <div class="card-head">Line Items</div>
     <div class="card-body">
+      <div class="hsBarSlot" data-slot="est"></div>
       <div id="customLines"></div>
       <button class="add-btn" onclick="addCustom()">+ Add Line Item</button>
     </div>
@@ -1128,6 +1138,7 @@ body.pdf-capturing .pdf-toolbar,body.pdf-capturing .pdf-hint{display:none!import
   <div class="card">
     <div class="card-head">Original Line Items <small id="origCount">0 items</small></div>
     <div class="card-body">
+      <div class="hsBarSlot" data-slot="coO"></div>
       <div id="origLines"></div>
       <div class="empty-msg" id="origEmpty">Select an estimate above to load its line items here.</div>
     </div>
@@ -1137,6 +1148,7 @@ body.pdf-capturing .pdf-toolbar,body.pdf-capturing .pdf-hint{display:none!import
   <div class="card">
     <div class="card-head">Added Line Items <small id="addCount">0 items</small></div>
     <div class="card-body">
+      <div class="hsBarSlot" data-slot="coA"></div>
       <div id="addedLines"></div>
       <button class="add-btn" onclick="addNewLine()">+ Add Line Item</button>
     </div>
@@ -1275,6 +1287,7 @@ body.pdf-capturing .pdf-toolbar,body.pdf-capturing .pdf-hint{display:none!import
   <!-- LINE ITEMS -->
   <div class="card">
     <h2>Line Items</h2>
+    <div class="hsBarSlot" data-slot="inv"></div>
     <div class="line-item-header">
       <span style="text-align:left">Description</span>
       <span>Qty</span>
@@ -1398,7 +1411,7 @@ function nextRev(prev, candidate, sigOf) {
   return sigOf(prev) === sigOf(candidate) ? (prev.rev || 0) : (prev.rev || 0) + 1;
 }
 const sigNum = x => Math.round((Number(x) || 0) * 100);
-const sigItems = items => (items || []).map(i => [String(i.desc || "").trim(), sigNum(i.qty), sigNum(i.price), sigNum(i.sub), String(i.det || "").trim(), !!i.hide]);
+const sigItems = items => (items || []).map(i => [String(i.desc || "").trim(), sigNum(i.qty), sigNum(i.price), sigNum(i.sub), String(i.det || "").trim(), (f => f.q === f.p && f.p === f.s ? f.q : [f.q, f.p, f.s])(hideFlags(i))]);
 function estSig(e) {
   return JSON.stringify([e.client, e.addr, e.city, e.state, e.zip, e.phone, e.email, e.duration, e.notes,
     e.issues, e.exclusions, e.disclaimers, e.terms, sigNum(e.total), sigItems(e.items)].map(x => typeof x === "string" ? x.trim() : x));
@@ -1427,6 +1440,110 @@ function nextCoNumber(estNum) {
   return uniqueNumber(base + "-" + (top + 1), coHistoryCache.map(c => c.conum));
 }
 
+// ══════════ HIDE QTY / UNIT PRICE / SUBTOTAL ══════════
+// Each line item can hide its qty, unit price and subtotal separately on the
+// document. Older lines only had one "hide" switch for all three, so that
+// still counts when a line has none of the separate settings yet. Lines can
+// also be selected to change several at once.
+function hideFlags(o) {
+  o = o || {}; const all = !!o.hide || o.hideDetails === true;
+  return { q: o.hideQty != null ? !!o.hideQty : all, p: o.hidePrice != null ? !!o.hidePrice : all, s: o.hideSub != null ? !!o.hideSub : all };
+}
+function hfFrom(f) { return { hide: f.q && f.p && f.s, hideQty: f.q, hidePrice: f.p, hideSub: f.s }; }
+function hfCopy(o) { return hfFrom(hideFlags(o)); }
+const HS_FIELD = { q: "hideQty", p: "hidePrice", s: "hideSub" };
+const HS_SEL = { est: new Set(), coO: new Set(), coA: new Set(), inv: new Set() };
+function hsDataScope(list, save) {
+  return {
+    get: key => hideFlags(list().find(i => String(i.id) === String(key))),
+    set: (key, f, v) => { const it = list().find(i => String(i.id) === String(key)); if (!it) return; it[HS_FIELD[f]] = v; const h = hideFlags(it); it.hide = h.q && h.p && h.s; },
+    commit: save
+  };
+}
+const HS = {
+  est: { list: "customLines", doc: "estimate",
+    get: key => { const box = hsBox("est", key); const c = f => !!(box && box.querySelector(`input[data-hf="${f}"]`)?.checked); return { q: c("q"), p: c("p"), s: c("s") }; },
+    set: (key, f, v) => { const el = hsBox("est", key)?.querySelector(`input[data-hf="${f}"]`); if (el) el.checked = v; },
+    commit: () => { save(); recalc(); } },
+  coO: Object.assign({ list: "origLines", doc: "change order" }, hsDataScope(() => coOrigItems, () => coSave())),
+  coA: Object.assign({ list: "addedLines", doc: "change order" }, hsDataScope(() => coAddedItems, () => coSave())),
+  inv: Object.assign({ list: "line-items", doc: "invoice" }, hsDataScope(() => inv_items, () => inv_recalc()))
+};
+function hsBox(scope, key) { return document.querySelector(`#${HS[scope].list} .hsSet[data-hs="${scope}"][data-key="${key}"]`); }
+function hsKeys(scope) { return [...document.querySelectorAll(`#${HS[scope].list} .hsSet[data-hs="${scope}"]`)].map(b => b.dataset.key); }
+function hsRowControls(scope, key, flags) {
+  const f = flags || { q: false, p: false, s: false }, sel = HS_SEL[scope].has(String(key));
+  const box = (hf, label, on) => `<label><input type="checkbox" data-hf="${hf}" onchange="hsToggle(this)" ${on ? "checked" : ""}> ${label}</label>`;
+  return `<div class="hide-toggle hsSet" data-hs="${scope}" data-key="${key}">
+    <label class="hsPick"><input type="checkbox" class="hsSel" onchange="hsSelect(this)" ${sel ? "checked" : ""}> Select</label>
+    <span class="hsLbl">Hide on ${HS[scope].doc}:</span>
+    ${box("q", "Qty", f.q)}${box("p", "Unit Price", f.p)}${box("s", "Subtotal", f.s)}${box("a", "All 3", f.q && f.p && f.s)}
+  </div>`;
+}
+function hsSyncRow(scope, key) {
+  const box = hsBox(scope, key); if (!box) return;
+  const f = HS[scope].get(key);
+  ["q", "p", "s"].forEach(k => { const el = box.querySelector(`input[data-hf="${k}"]`); if (el) el.checked = f[k]; });
+  const a = box.querySelector('input[data-hf="a"]'); if (a) a.checked = f.q && f.p && f.s;
+}
+function hsApply(scope, key, f, v) {
+  (f === "a" ? ["q", "p", "s"] : [f]).forEach(k => HS[scope].set(key, k, v));
+  hsSyncRow(scope, key);
+}
+function hsToggle(el) {
+  const box = el.closest(".hsSet"); if (!box) return;
+  const scope = box.dataset.hs, key = box.dataset.key;
+  hsApply(scope, key, el.dataset.hf, el.checked);
+  HS[scope].commit();
+  hsSyncBar(scope);
+}
+function hsSelect(el) {
+  const box = el.closest(".hsSet"); if (!box) return;
+  const set = HS_SEL[box.dataset.hs];
+  if (el.checked) set.add(box.dataset.key); else set.delete(box.dataset.key);
+  hsSyncBar(box.dataset.hs);
+}
+function hsSelectAll(scope, on) {
+  const set = HS_SEL[scope]; set.clear();
+  hsKeys(scope).forEach(k => { if (on) set.add(k); const c = hsBox(scope, k)?.querySelector(".hsSel"); if (c) c.checked = on; });
+  hsSyncBar(scope);
+}
+function hsBulk(scope, f, on) {
+  [...HS_SEL[scope]].forEach(k => hsApply(scope, k, f, on));
+  HS[scope].commit();
+  hsSyncBar(scope);
+}
+/* Keeps a list's select bar in step: drops selections for removed lines,
+   shows the count, and shows each bulk switch on, off or mixed. */
+function hsSyncBar(scope) {
+  const bar = document.querySelector(`.hsBar[data-bar="${scope}"]`); if (!bar) return;
+  const keys = hsKeys(scope), set = HS_SEL[scope];
+  [...set].forEach(k => { if (!keys.includes(k)) set.delete(k); });
+  bar.hidden = !keys.length;
+  const all = bar.querySelector(".hsAllBox");
+  if (all) { all.checked = keys.length > 0 && set.size === keys.length; all.indeterminate = set.size > 0 && set.size < keys.length; }
+  bar.querySelector(".hsCount").textContent = set.size ? `${set.size} selected` : "";
+  const bulk = bar.querySelector(".hsBulk"); bulk.hidden = !set.size;
+  const flags = [...set].map(k => HS[scope].get(k));
+  ["q", "p", "s", "a"].forEach(f => {
+    const el = bulk.querySelector(`input[data-bf="${f}"]`); if (!el) return;
+    const on = flags.filter(x => f === "a" ? (x.q && x.p && x.s) : x[f]).length;
+    el.checked = flags.length > 0 && on === flags.length; el.indeterminate = on > 0 && on < flags.length;
+  });
+}
+function hsBarHTML(scope) {
+  const b = (f, label) => `<label><input type="checkbox" data-bf="${f}" onchange="hsBulk('${scope}','${f}',this.checked)"> ${label}</label>`;
+  return `<div class="hsBar" data-bar="${scope}" hidden>
+    <label class="hsPick"><input type="checkbox" class="hsAllBox" onchange="hsSelectAll('${scope}',this.checked)"> Select All</label>
+    <span class="hsCount"></span>
+    <span class="hsBulk" hidden><span class="hsLbl">Hide on selected:</span>${b("q", "Qty")}${b("p", "Unit Price")}${b("s", "Subtotal")}${b("a", "All 3")}</span>
+  </div>`;
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll(".hsBarSlot").forEach(el => { el.outerHTML = hsBarHTML(el.dataset.slot); });
+  Object.keys(HS).forEach(hsSyncBar);
+});
 // ══════════ CUSTOM LINES ══════════
 let customCount = 0;
 function addCustom() {
@@ -1438,7 +1555,7 @@ function addCustom() {
     <div class="inp-grp"><span>Qty</span><input type="number" id="cqty_${id}" value="1" min="1" onchange="save();recalc()"></div>
     <div class="inp-grp"><span>$ / ea</span><input type="number" id="cprice_${id}" value="0" onchange="save();recalc()"></div>
     <div class="cust-det"><span>Details (optional)</span><input type="text" id="cdet_${id}" oninput="save();recalc()"></div>
-    <label class="hide-toggle"><input type="checkbox" id="chide_${id}" onchange="save();recalc()"> Hide qty, unit price &amp; subtotal on estimate</label>
+    ${hsRowControls("est", id)}
     <button class="rm-btn" onclick="removeCustom(${id})">✕</button>`;
   document.getElementById("customLines").appendChild(row);
   save(); recalc();
@@ -1458,8 +1575,8 @@ function getLines() {
     const qty=parseFloat(document.getElementById(`cqty_${id}`)?.value)||1;
     const pr=parseFloat(document.getElementById(`cprice_${id}`)?.value)||0;
     const det=(document.getElementById(`cdet_${id}`)?.value||"").trim();
-    const hide=document.getElementById(`chide_${id}`)?.checked||false;
-    if (desc) { const sub=qty*pr; lines.push({name:desc,qty,unit:pr,sub,qtyLabel:"qty",det,hide}); total+=sub; }
+    const hf=hfFrom(HS.est.get(id));
+    if (desc) { const sub=qty*pr; lines.push({name:desc,qty,unit:pr,sub,qtyLabel:"qty",det,...hf}); total+=sub; }
   });
 
   return {lines,total};
@@ -1467,6 +1584,7 @@ function getLines() {
 
 // ══════════ RECALC / SUMMARY ══════════
 function recalc() {
+  hsSyncBar("est");
   const {lines,total}=getLines();
   refreshHeaderTotal();
   const div=document.getElementById("sumBody");
@@ -1567,7 +1685,7 @@ function estState() {
       qty:document.getElementById(`cqty_${id}`)?.value||1,
       price:document.getElementById(`cprice_${id}`)?.value||0,
       det:document.getElementById(`cdet_${id}`)?.value||"",
-      hide:document.getElementById(`chide_${id}`)?.checked||false,
+      ...hfFrom(HS.est.get(id)),
     });
   });
   return state;
@@ -1713,7 +1831,7 @@ function loadState() {
           <div class="inp-grp"><span>Qty</span><input type="number" id="cqty_${id}" value="${escHtml(c.qty||1)}" min="1" onchange="save();recalc()"></div>
           <div class="inp-grp"><span>$ / ea</span><input type="number" id="cprice_${id}" value="${escHtml(c.price||0)}" onchange="save();recalc()"></div>
           <div class="cust-det"><span>Details (optional)</span><input type="text" id="cdet_${id}" oninput="save();recalc()" value="${escHtml(c.det||"")}"></div>
-          <label class="hide-toggle"><input type="checkbox" id="chide_${id}" onchange="save();recalc()" ${c.hide?"checked":""}> Hide qty, unit price &amp; subtotal on estimate</label>
+          ${hsRowControls("est", id, hideFlags(c))}
           <button class="rm-btn" onclick="removeCustom(${id})">✕</button>`;
         document.getElementById("customLines").appendChild(row);
       });
@@ -1752,9 +1870,10 @@ function showEstimate(){
   const fv2=(val,maxW)=>`<div class="efv"${maxW?` style="max-width:${maxW}"`:""}>${val}</div>`;
 
   const tableRows=lines.map(l=>{
-    const qtyStr=l.hide?"":(l.qtyLabel?`${l.qty} ${l.qtyLabel}`:l.qty>1?`${l.qty}`:"1");
-    const unitStr=l.hide?"":fmtMoney(l.unit);
-    const subStr=l.hide?"":`${fmtMoney(l.sub)}`;
+    const hf=hideFlags(l);
+    const qtyStr=hf.q?"":(l.qtyLabel?`${l.qty} ${l.qtyLabel}`:l.qty>1?`${l.qty}`:"1");
+    const unitStr=hf.p?"":fmtMoney(l.unit);
+    const subStr=hf.s?"":`${fmtMoney(l.sub)}`;
     const main=`<tr><td>${escHtml(l.name)}</td><td class="r">${qtyStr}</td><td class="r">${unitStr}</td><td class="r">${subStr}</td></tr>`;
     const det=l.det?`<tr><td class="det" colspan="4">${escHtml(l.det)}</td></tr>`:"";
     return main+det;
@@ -1942,14 +2061,12 @@ window.addEventListener("message", (e) => {
     }
     priceVal = Math.round(priceVal * 100) / 100;
 
-    const hide = item.hideDetails === true || item.hide === true;
-
     row.innerHTML = `
       <div class="cust-desc"><span>Description</span><input type="text" id="cdesc_${id}" oninput="save();recalc()" value="${escHtml(item.item||"")}"></div>
       <div class="inp-grp"><span>Qty</span><input type="number" id="cqty_${id}" value="${qtyVal}" min="0" step="any" onchange="save();recalc()"></div>
       <div class="inp-grp"><span>$ / ea</span><input type="number" id="cprice_${id}" value="${priceVal}" step="any" onchange="save();recalc()"></div>
       <div class="cust-det"><span>Details (optional)</span><input type="text" id="cdet_${id}" oninput="save();recalc()"></div>
-      <label class="hide-toggle"><input type="checkbox" id="chide_${id}" onchange="save();recalc()" ${hide?"checked":""}> Hide qty, unit price &amp; subtotal on estimate</label>
+      ${hsRowControls("est", id, hideFlags(item))}
       <button class="rm-btn" onclick="removeCustom(${id})">✕</button>`;
     document.getElementById("customLines").appendChild(row);
   };
@@ -2227,7 +2344,7 @@ function estEntryCore(client, cust, duration, notes, extra, lines, total) {
     terms: extra.terms || "",
     total: total,
     items: lines.map(l => ({
-      desc: l.name, qty: l.qty, price: l.unit, sub: l.sub, det: l.det || "", hide: !!l.hide
+      desc: l.name, qty: l.qty, price: l.unit, sub: l.sub, det: l.det || "", ...hfCopy(l)
     }))
   };
 }
@@ -2682,7 +2799,7 @@ function loadEstimateFromHistory(id) {
       <div class="inp-grp"><span>Qty</span><input type="number" id="cqty_${cid}" value="${escHtml(it.qty || 1)}" min="1" onchange="save();recalc()"></div>
       <div class="inp-grp"><span>$ / ea</span><input type="number" id="cprice_${cid}" value="${escHtml(it.price || 0)}" onchange="save();recalc()"></div>
       <div class="cust-det"><span>Details (optional)</span><input type="text" id="cdet_${cid}" oninput="save();recalc()" value="${escHtml(it.det || "")}"></div>
-      <label class="hide-toggle"><input type="checkbox" id="chide_${cid}" onchange="save();recalc()" ${it.hide ? "checked" : ""}> Hide qty, unit price &amp; subtotal on estimate</label>
+      ${hsRowControls("est", cid, hideFlags(it))}
       <button class="rm-btn" onclick="removeCustom(${cid})">✕</button>`;
     document.getElementById("customLines").appendChild(row);
   });
@@ -2796,7 +2913,7 @@ function coItemsFromSaved(items) {
     const price = parseFloat(it.price) || 0;
     const sub = (typeof it.sub === "number" && isFinite(it.sub)) ? it.sub : qty * price;
     coOrigItems.push({
-      id: ++coIdSeq, desc: it.desc || "", det: it.det || "", qty, price, sub, hide: !!it.hide,
+      id: ++coIdSeq, desc: it.desc || "", det: it.det || "", qty, price, sub, ...hfCopy(it),
       status: "unchanged", orig: { desc: it.desc || "", det: it.det || "", qty, price, sub },
       editing: false
     });
@@ -2913,9 +3030,10 @@ function renderOrigItems() {
   const wrap = document.getElementById("origLines");
   const empty = document.getElementById("origEmpty");
   document.getElementById("origCount").textContent = coOrigItems.length + " item" + (coOrigItems.length === 1 ? "" : "s");
-  if (!coOrigItems.length) { wrap.innerHTML = ""; empty.style.display = "block"; return; }
+  if (!coOrigItems.length) { wrap.innerHTML = ""; empty.style.display = "block"; hsSyncBar("coO"); return; }
   empty.style.display = "none";
   wrap.innerHTML = coOrigItems.map(renderOrigRow).join("");
+  hsSyncBar("coO");
 }
 
 function renderOrigRow(item) {
@@ -2951,7 +3069,7 @@ function renderOrigRow(item) {
         ${item.status === "modified" ? `<span>Was: ${fmtMoney(item.orig.sub)}</span>` : ""}
       </div>
       ${item.det ? `<div class="li-det">${coEsc(item.det)}</div>` : ""}
-      <label class="hide-toggle"><input type="checkbox" onchange="toggleOrigHide(${item.id}, this.checked)" ${item.hide?"checked":""}> Hide qty, unit price &amp; subtotal on change order</label>
+      ${hsRowControls("coO", item.id, hideFlags(item))}
       <div class="li-actions">
         ${item.status === "removed"
           ? `<button class="li-btn restore" onclick="restoreOrigItem(${item.id})">Restore Item</button>`
@@ -2959,12 +3077,6 @@ function renderOrigRow(item) {
              <button class="li-btn remove" onclick="removeOrigItem(${item.id})">Remove</button>`}
       </div>
     </div>`;
-}
-function toggleOrigHide(id, checked) {
-  const item = coOrigItems.find(i => i.id === id);
-  if (!item) return;
-  item.hide = checked;
-  coSave();
 }
 
 function startOrigEdit(id) {
@@ -3040,17 +3152,12 @@ function renderAddedItems() {
         <div><label>Unit Price ($)</label><input type="number" id="aprice_${item.id}" value="${item.price}" min="0" step="0.01" oninput="updateAddedItem(${item.id})"></div>
         <div class="full"><label>Subtotal ($)</label><input type="number" id="asub_${item.id}" value="${item.sub}" min="0" step="0.01" onchange="updateAddedItem(${item.id}, true)"></div>
       </div>
-      <label class="hide-toggle"><input type="checkbox" onchange="toggleAddedHide(${item.id}, this.checked)" ${item.hide?"checked":""}> Hide qty, unit price &amp; subtotal on change order</label>
+      ${hsRowControls("coA", item.id, hideFlags(item))}
       <div class="li-actions" style="margin-top:10px">
         <button class="li-btn remove" onclick="removeAddedItem(${item.id})">Remove</button>
       </div>
     </div>`).join("");
-}
-function toggleAddedHide(id, checked) {
-  const item = coAddedItems.find(i => i.id === id);
-  if (!item) return;
-  item.hide = checked;
-  coSave();
+  hsSyncBar("coA");
 }
 function updateAddedItem(id, subManual) {
   const item = coAddedItems.find(i => i.id === id);
@@ -3222,7 +3329,7 @@ function showChangeOrder() {
   // sub is saved with each item so a hand-entered line total carries through
   // to an invoice or a later change order instead of being recalculated.
   const revisedItems = kept.concat(added).map(i => ({
-    desc: i.desc || "", det: i.det || "", qty: i.qty, price: i.price, sub: i.sub, hide: !!i.hide
+    desc: i.desc || "", det: i.det || "", qty: i.qty, price: i.price, sub: i.sub, ...hfCopy(i)
   }));
   const coRev = (prevCo && prevCo.conum === conum) ? nextRev(prevCo, {
     client: client || "(No client name)", addr: coCust.addr || "", city: coCust.city || "", state: coCust.state || "",
@@ -3234,22 +3341,24 @@ function showChangeOrder() {
 
   let rows = "";
   unchanged.forEach(i => {
-    const qtyStr=i.hide?"":i.qty, prStr=i.hide?"":`${fmtMoney(i.price)}`, subStr=i.hide?"":`${fmtMoney(i.sub)}`;
+    const hf=hideFlags(i), qtyStr=hf.q?"":i.qty, prStr=hf.p?"":`${fmtMoney(i.price)}`, subStr=hf.s?"":`${fmtMoney(i.sub)}`;
     rows += `<tr><td>${coEsc(i.desc)}</td><td class="r">${qtyStr}</td><td class="r">${prStr}</td><td class="r">${subStr}</td></tr>`;
     if (i.det) rows += `<tr><td class="det" colspan="4">${coEsc(i.det)}</td></tr>`;
   });
   modified.forEach(i => {
-    const qtyStr=i.hide?"":i.qty, prStr=i.hide?"":`${fmtMoney(i.price)}`, subStr=i.hide?"":`${fmtMoney(i.sub)}`;
+    const hf=hideFlags(i), qtyStr=hf.q?"":i.qty, prStr=hf.p?"":`${fmtMoney(i.price)}`, subStr=hf.s?"":`${fmtMoney(i.sub)}`;
     rows += `<tr><td>${coEsc(i.desc)}<span class="tag-pill modified">Modified</span></td><td class="r">${qtyStr}</td><td class="r">${prStr}</td><td class="r">${subStr}</td></tr>`;
-    const prevStr=i.hide?`Previously: ${coEsc(i.orig.desc)}${i.det ? " | " + coEsc(i.det) : ""}`:`Previously: ${coEsc(i.orig.desc)}, qty ${i.orig.qty} \u00d7 ${fmtMoney(i.orig.price)} = ${fmtMoney(i.orig.sub)}${i.det ? " | " + coEsc(i.det) : ""}`;
+    const prevNums=(hf.q&&hf.p&&hf.s)?"":(!hf.q&&!hf.p&&!hf.s)?`, qty ${i.orig.qty} \u00d7 ${fmtMoney(i.orig.price)} = ${fmtMoney(i.orig.sub)}`
+      :", "+[hf.q?"":`qty ${i.orig.qty}`, hf.p?"":`${fmtMoney(i.orig.price)} each`, hf.s?"":`${fmtMoney(i.orig.sub)} total`].filter(Boolean).join(", ");
+    const prevStr=`Previously: ${coEsc(i.orig.desc)}${prevNums}${i.det ? " | " + coEsc(i.det) : ""}`;
     rows += `<tr><td class="det" colspan="4">${prevStr}</td></tr>`;
   });
   removed.forEach(i => {
-    const qtyStr=i.hide?"":i.orig.qty, prStr=i.hide?"":`${fmtMoney(i.orig.price)}`, subStr=i.hide?"":`-${fmtMoney(i.orig.sub)}`;
+    const hf=hideFlags(i), qtyStr=hf.q?"":i.orig.qty, prStr=hf.p?"":`${fmtMoney(i.orig.price)}`, subStr=hf.s?"":`-${fmtMoney(i.orig.sub)}`;
     rows += `<tr><td>${coEsc(i.desc)}<span class="tag-pill removed">Removed</span></td><td class="r">${qtyStr}</td><td class="r">${prStr}</td><td class="r">${subStr}</td></tr>`;
   });
   added.forEach(i => {
-    const qtyStr=i.hide?"":i.qty, prStr=i.hide?"":`${fmtMoney(i.price)}`, subStr=i.hide?"":`${fmtMoney(i.sub)}`;
+    const hf=hideFlags(i), qtyStr=hf.q?"":i.qty, prStr=hf.p?"":`${fmtMoney(i.price)}`, subStr=hf.s?"":`${fmtMoney(i.sub)}`;
     rows += `<tr><td>${coEsc(i.desc)}<span class="tag-pill added">Added</span></td><td class="r">${qtyStr}</td><td class="r">${prStr}</td><td class="r">${subStr}</td></tr>`;
     if (i.det) rows += `<tr><td class="det" colspan="4">${coEsc(i.det)}</td></tr>`;
   });
@@ -3554,7 +3663,7 @@ function loadEstimateIntoInvoice(id) {
       price: it.price || "",
       amount: inv_savedAmount(it),
       paid: false, partial: false, partialAmount: "",
-      note: it.det || "", hide: !!it.hide
+      note: it.det || "", ...hfCopy(it)
     });
   });
   if (!inv_items.length) inv_addItem();
@@ -3607,7 +3716,7 @@ function loadChangeOrderIntoInvoice(id) {
       price: it.price || "",
       amount: inv_savedAmount(it),
       paid: false, partial: false, partialAmount: "",
-      note: it.det || "", hide: !!it.hide
+      note: it.det || "", ...hfCopy(it)
     });
   });
   if (!inv_items.length) inv_addItem();
@@ -3699,7 +3808,7 @@ function invCoreEntry() {
     balance: totals.balance,
     draft: (() => { const d = inv_snapshot(); delete d.docId; return d; })(),
     items: inv_items.map(i => ({ desc: i.desc || "", qty: i.qty, price: i.price, sub: i.amount || 0,
-                                 det: i.note || "", hide: !!i.hide }))
+                                 det: i.note || "", ...hfCopy(i) }))
   };
 }
 function saveInvoiceToHistory(invoiceNum, docHtml, rev) {
@@ -3721,7 +3830,7 @@ function saveInvoiceToHistory(invoiceNum, docHtml, rev) {
     // a later payment and regenerate it).
     draft: (() => { const d = inv_snapshot(); delete d.docId; return d; })(),
     items: inv_items.map(i => ({ desc: i.desc || "", qty: i.qty, price: i.price, sub: i.amount || 0,
-                                 det: i.note || "", hide: !!i.hide })),
+                                 det: i.note || "", ...hfCopy(i) })),
     createdBy: currentUser ? currentUser.displayName : "",
     savedAt: firebase.firestore.FieldValue.serverTimestamp()
   };
@@ -3947,7 +4056,7 @@ function inv_renderItems() {
       <div class="note-detail-row">
         <input type="text" data-id="${item.id}" data-field="note" value="${inv_esc(item.note||'')}" oninput="inv_updateItem(this)" placeholder="Add a note for this line item (optional)">
       </div>
-      <label class="hide-toggle"><input type="checkbox" data-id="${item.id}" data-field="hide" ${item.hide ? 'checked' : ''} onchange="inv_updateItem(this)"> Hide qty, unit price &amp; subtotal on invoice</label>`;
+      ${hsRowControls("inv", item.id, hideFlags(item))}`;
 
     wrapper.innerHTML = html;
     container.appendChild(wrapper);
@@ -3957,6 +4066,7 @@ function inv_renderItems() {
     const el = container.querySelector(`[data-id="${focusId}"][data-field="${focusField}"]`);
     if (el) el.focus();
   }
+  hsSyncBar("inv");
 }
 
 function inv_esc(s) {
@@ -3977,8 +4087,6 @@ function inv_updateItem(el) {
     item.partial = el.checked;
     if (item.partial) { item.paid = false; }
     else { item.partialAmount = ''; }
-  } else if (field === 'hide') {
-    item.hide = el.checked;
   } else {
     item[field] = el.value;
   }
@@ -4077,9 +4185,10 @@ function inv_buildInvoiceHTML() {
     }
 
     const noteHTML = item.note ? `<div class="inv-item-note">${escHtml(item.note)}</div>` : '';
-    const qtyStr = item.hide ? '' : (qty || '');
-    const priceStr = item.hide ? '' : (price ? inv_fmtMoney(price) : '');
-    const amountStr = item.hide ? '' : (amount ? inv_fmtMoney(amount) : '');
+    const hf = hideFlags(item);
+    const qtyStr = hf.q ? '' : (qty || '');
+    const priceStr = hf.p ? '' : (price ? inv_fmtMoney(price) : '');
+    const amountStr = hf.s ? '' : (amount ? inv_fmtMoney(amount) : '');
 
     rowsHTML += `
       <tr>
