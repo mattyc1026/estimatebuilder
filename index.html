@@ -1916,7 +1916,8 @@ function showEstimate(){
       </div>
     </div>`;
 
-  openDocumentWindow(docHtml, docFileName(client, "estimate"), "Estimate - Good & Handy");
+  openDocumentWindow(docHtml, docFileName(client, "estimate"), "Estimate - Good & Handy", undefined,
+    { kind: "estimate", name: cust.name, email: cust.email });
 }
 
 // Renders a bulleted section on the printed document. Returns an empty
@@ -1954,9 +1955,13 @@ function todayFormatted(){
 // Everything set here is a plain .value assignment on normal inputs, nothing
 // is disabled or readonly, so every field stays fully editable right up
 // until "Generate Estimate" is clicked.
+// The portal job this builder was opened for, so signed estimates, signed
+// change orders and invoices go back to the right job.
+let GH_WO_ID = null;
 window.addEventListener("message", (e) => {
   const data = e.data;
   if (!data || data.source !== "gh_portal") return;
+  if (data.workOrderId != null) GH_WO_ID = data.workOrderId;
 
   // Opened from the portal in a browser that has never been set up: the
   // portal hands over its connection details so the same login works here.
@@ -2994,7 +2999,8 @@ function viewCoHistoryEntry(id) {
     alert("This change order was generated before viewing was supported, so it can't be reopened. You can still see its summary in the list.");
     return;
   }
-  openDocumentWindow(coExpandDocHtml(entry.docHtml), entry.fileBase || "change_order", "Change Order - Good &amp; Handy");
+  openDocumentWindow(coExpandDocHtml(entry.docHtml), entry.fileBase || "change_order", "Change Order - Good &amp; Handy", undefined,
+    { kind: "change_order", name: entry.client && entry.client !== "(No client name)" ? entry.client : "", email: entry.email || "" });
 }
 
 function selectHistoryEntry(id) {
@@ -3411,7 +3417,8 @@ function showChangeOrder() {
     issues: v("co_issues"), exclusions: v("co_exclusions"), disclaimers: v("co_disclaimers")
   });
 
-  openDocumentWindow(docHtml, fileBase, "Change Order - Good &amp; Handy");
+  openDocumentWindow(docHtml, fileBase, "Change Order - Good &amp; Handy", undefined,
+    { kind: "change_order", name: coCust.name, email: coCust.email });
 }
 
 // Builds first_last_estimate.pdf / first_last_change_order.pdf / first_last_invoice.pdf
@@ -3422,8 +3429,43 @@ function docFileName(client, suffix) {
   return (base || "good_and_handy") + "_" + suffix;
 }
 
+// ══════════ SEND FOR SIGNATURE / INVOICE COPY FOR THE PORTAL ══════════
+const ESIGN_CREATE_URL = "https://us-central1-document-esign-tool.cloudfunctions.net/createFromPortal";
+// Called by the generated document's Send for Signature button.
+window.ghSendForSignature = async function(p) {
+  const fbUser = firebase.auth && firebase.auth().currentUser;
+  if (!fbUser) throw new Error("Sign in to Document Builder first.");
+  const idToken = await fbUser.getIdToken();
+  const label = p.kind === "change_order" ? "Change Order" : "Estimate";
+  const r = await fetch(ESIGN_CREATE_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.assign({}, p, {
+      idToken,
+      woId: GH_WO_ID,
+      title: label + (p.customer && p.customer.name ? " for " + p.customer.name : ""),
+      senderName: currentUser ? currentUser.displayName : ""
+    }))
+  });
+  let j = {};
+  try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(j.error || "Sending failed.");
+  return j;
+};
+// Called by a generated invoice: hands its PDF to the portal job.
+window.ghInvoicePdf = function(p) {
+  if (GH_WO_ID == null) return;
+  const target = window.parent !== window ? window.parent : window.opener;
+  if (!target) return;
+  try {
+    target.postMessage({ source: "gh_builder", type: "invoice_pdf", woId: GH_WO_ID,
+      fileBase: p.fileBase, customerName: p.customerName, pdf: p.pdf }, location.origin);
+  } catch (e) {}
+};
+
 // ══════════ SHARED: OPEN A GENERATED DOCUMENT IN A NEW TAB ══════════
-function openDocumentWindow(docHtml, fileBase, pageTitle, extraCss) {
+function openDocumentWindow(docHtml, fileBase, pageTitle, extraCss, meta) {
+  const ghMeta = JSON.stringify(meta || {}).replace(/</g, "\\u003c");
   const win = window.open("", "_blank");
   if (!win) { alert("Please allow pop-ups for this site to view the document."); return; }
 
@@ -3487,10 +3529,151 @@ body.pdf-capturing .pdf-hint{display:none!important}
   <div class="pdf-toolbar">
     <button class="pdf-btn" id="downloadPdfBtn">Download PDF</button>
     <button class="pdf-btn" id="printBtn" style="background:var(--blue)">Print</button>
+    ${meta && (meta.kind === "estimate" || meta.kind === "change_order") ? '<button class="pdf-btn" id="sendSignBtn" style="background:#3F6B4A">Send for Signature</button>' : ""}
   </div>
   <div class="pdf-hint">Tap Download PDF to save this document</div>
   <div class="est-doc" id="pdfTarget">${docHtml}</div>
   <script>
+    // The PDF settings shared by Download PDF, Send for Signature and the
+    // copy of each invoice that goes back to the portal job.
+    function ghPdfOpt(){
+  return {
+      margin: 0.5,
+      filename: "${fileBase}.pdf",
+      enableLinks: true,
+      image: { type: "jpeg", quality: 0.98 },
+      html2canvas: {
+        scale: 2,
+        useCORS: true,
+        backgroundColor: "#ffffff",
+        // No windowWidth, no scrollX/scrollY, no x/y/width/height.
+        //
+        // This is the fix for the left-clipping. html2canvas takes the crop
+        // rectangle from the REAL element's bounding rect in THIS document,
+        // then renders a clone inside an iframe whose width is windowWidth.
+        // Those two have to agree. Setting windowWidth to 720 while the
+        // actual browser window was ~1560px wide broke that agreement: in
+        // the real page the centred .est-doc sits at roughly x=420, but in
+        // a 720px-wide clone it sits at x=0. html2canvas still cropped
+        // starting at x=420, so the first 420px of the document, the whole
+        // Description column and the left edge of every paragraph and
+        // signature line, were cut off and the remainder was pushed to the
+        // left margin of the sheet. Leaving windowWidth at its default
+        // keeps the clone laid out exactly like the original, so the crop
+        // rectangle lines up.
+        //
+        // The 720px capture width is still enforced, but through CSS on the
+        // element itself (.pdf-render), which applies identically in the
+        // original and the clone. On a narrow phone the element simply
+        // overflows the viewport horizontally, which is harmless: its own
+        // bounding rect is still 720px wide and still correct.
+        onclone: function(doc){
+          const c = doc.getElementById("pdfTarget");
+          if (c) c.classList.add("pdf-render");
+          if (doc.body) doc.body.classList.add("pdf-capturing");
+        }
+      },
+      jsPDF: { unit: "in", format: "letter", orientation: "portrait" },
+      pagebreak: {
+        mode: ["css", "legacy"],
+        avoid: [".est-sig-sec", ".est-sig-row", ".est-sig-field", ".sig-line",
+                ".inv-totals", ".inv-totals-row", "tr"]
+      }
+    };
+    }
+    var GH_META = ${ghMeta};
+    function ghPrep(){
+      var cap = document.getElementById("pdfTarget");
+      var prevX = window.scrollX, prevY = window.scrollY;
+      window.scrollTo(0, 0);
+      cap.classList.add("pdf-render");
+      document.body.classList.add("pdf-capturing");
+      return function(){
+        cap.classList.remove("pdf-render");
+        document.body.classList.remove("pdf-capturing");
+        window.scrollTo(prevX, prevY);
+      };
+    }
+    // Where the customer's signature and date lines land on the PDF pages,
+    // as fractions of a letter page (8.5 x 11in, 0.5in margins, 96px per in).
+    function ghMeasure(container){
+      var cr = container.getBoundingClientRect();
+      var pxIn = cr.width / 7.5, pageH = 10 * pxIn, out = [];
+      function box(el, type, above){
+        var r = el.getBoundingClientRect();
+        var lineTop = r.top - cr.top;
+        var page = Math.floor(lineTop / pageH);
+        var yIn = (lineTop - above - page * pageH) / pxIn + 0.5;
+        var xIn = (r.left - cr.left) / pxIn + 0.5;
+        out.push({ type: type, page: page, x: xIn / 8.5, y: yIn / 11,
+          w: (r.width / pxIn) / 8.5, h: ((r.height + above) / pxIn) / 11 });
+      }
+      var fields = container.querySelectorAll(".est-sig-field");
+      for (var i = 0; i < fields.length; i++){
+        var lbl = fields[i].querySelector(".sig-lbl");
+        if (!lbl || lbl.textContent.trim().indexOf("Client Signature") !== 0) continue;
+        var line = fields[i].querySelector(".sig-line");
+        if (line) box(line, "signature", 16);
+        var nx = fields[i].nextElementSibling;
+        if (nx && nx.classList.contains("sig-date")){
+          var dl = nx.querySelector(".sig-line:not(.sig-line-filled)");
+          if (dl) box(dl, "date", 4);
+        }
+      }
+      return out;
+    }
+    function ghMakePdf(measure){
+      var undo = ghPrep(), fields = [];
+      var fontsReady = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
+      return fontsReady.then(function(){
+        var w = html2pdf().set(ghPdfOpt()).from(document.getElementById("pdfTarget")).toContainer();
+        if (measure) w = w.get("container").then(function(c){ fields = ghMeasure(c); });
+        return w.toPdf().outputPdf("arraybuffer");
+      }).then(function(buf){ undo(); return { buf: buf, fields: fields }; },
+              function(err){ undo(); throw err; });
+    }
+    function ghB64(buf){
+      var b = new Uint8Array(buf), out = "", step = 0x8000;
+      for (var i = 0; i < b.length; i += step) out += String.fromCharCode.apply(null, b.subarray(i, i + step));
+      return btoa(out);
+    }
+    var sendBtn = document.getElementById("sendSignBtn");
+    if (sendBtn) sendBtn.addEventListener("click", function(){
+      var btn = this, label = btn.textContent;
+      if (!window.opener || !window.opener.ghSendForSignature){
+        alert("Open this from Document Builder to send it for signature.");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Sending...";
+      ghMakePdf(true).then(function(r){
+        return window.opener.ghSendForSignature({
+          kind: GH_META.kind, fileBase: "${fileBase}",
+          customer: { name: GH_META.name || "", email: GH_META.email || "" },
+          fields: r.fields, pdfBase64: ghB64(r.buf)
+        });
+      }).then(function(res){
+        btn.textContent = "Sent";
+        if (res.sent) alert("Sent to " + res.email + " for signature.");
+        else {
+          alert("Saved in the e-sign tool. Add the customer's email or signature box there, then send it.");
+          window.open(res.editUrl, "_blank");
+        }
+      }).catch(function(err){
+        alert((err && err.message) || "Sending failed.");
+        btn.disabled = false;
+        btn.textContent = label;
+      });
+    });
+    // Each invoice goes back to the portal job, where it's saved to Docs
+    // when the invoice is sent.
+    if (GH_META.kind === "invoice" && window.opener && window.opener.ghInvoicePdf){
+      setTimeout(function(){
+        ghMakePdf(false).then(function(r){
+          window.opener.ghInvoicePdf({ pdf: r.buf, fileBase: "${fileBase}", customerName: GH_META.name || "" });
+        }).catch(function(err){ console.error("Invoice copy for the portal failed", err); });
+      }, 600);
+    }
     document.getElementById("printBtn").addEventListener("click", function(){ window.print(); });
     document.getElementById("downloadPdfBtn").addEventListener("click", function(){
       const btn = this;
@@ -3525,49 +3708,7 @@ body.pdf-capturing .pdf-hint{display:none!important}
         btn.disabled = false;
         btn.textContent = original;
       };
-      const opt = {
-        margin: 0.5,
-        filename: "${fileBase}.pdf",
-        enableLinks: true,
-        image: { type: "jpeg", quality: 0.98 },
-        html2canvas: {
-          scale: 2,
-          useCORS: true,
-          backgroundColor: "#ffffff",
-          // No windowWidth, no scrollX/scrollY, no x/y/width/height.
-          //
-          // This is the fix for the left-clipping. html2canvas takes the crop
-          // rectangle from the REAL element's bounding rect in THIS document,
-          // then renders a clone inside an iframe whose width is windowWidth.
-          // Those two have to agree. Setting windowWidth to 720 while the
-          // actual browser window was ~1560px wide broke that agreement: in
-          // the real page the centred .est-doc sits at roughly x=420, but in
-          // a 720px-wide clone it sits at x=0. html2canvas still cropped
-          // starting at x=420, so the first 420px of the document, the whole
-          // Description column and the left edge of every paragraph and
-          // signature line, were cut off and the remainder was pushed to the
-          // left margin of the sheet. Leaving windowWidth at its default
-          // keeps the clone laid out exactly like the original, so the crop
-          // rectangle lines up.
-          //
-          // The 720px capture width is still enforced, but through CSS on the
-          // element itself (.pdf-render), which applies identically in the
-          // original and the clone. On a narrow phone the element simply
-          // overflows the viewport horizontally, which is harmless: its own
-          // bounding rect is still 720px wide and still correct.
-          onclone: function(doc){
-            const c = doc.getElementById("pdfTarget");
-            if (c) c.classList.add("pdf-render");
-            if (doc.body) doc.body.classList.add("pdf-capturing");
-          }
-        },
-        jsPDF: { unit: "in", format: "letter", orientation: "portrait" },
-        pagebreak: {
-          mode: ["css", "legacy"],
-          avoid: [".est-sig-sec", ".est-sig-row", ".est-sig-field", ".sig-line",
-                  ".inv-totals", ".inv-totals-row", "tr"]
-        }
-      };
+      const opt = ghPdfOpt();
       const fail = function(err){
         done();
         console.error("PDF generation failed:", err);
@@ -3776,7 +3917,8 @@ function viewInvoiceEntry(id) {
                  .split(VENMO_QR_TOKEN).join(VENMO_QR_DATA);
   openDocumentWindow(`<div id="invoice">${html}</div>`, entry.fileBase || "invoice",
     "Invoice " + inv_esc(entry.invoiceNum || "") + " - Good & Handy",
-    document.getElementById("invStyle").innerHTML);
+    document.getElementById("invStyle").innerHTML,
+    { kind: "invoice", name: entry.client || entry.clientName || "" });
 }
 
 function deleteInvoiceEntry(id, evt) {
@@ -4345,7 +4487,8 @@ function inv_generateInvoice() {
     `<div id="invoice">${invoiceInnerHTML}</div>`,
     docFileName(clientName, "invoice"),
     "Invoice " + inv_esc(invoiceNum || '') + " - Good & Handy",
-    document.getElementById('invStyle').innerHTML
+    document.getElementById('invStyle').innerHTML,
+    { kind: "invoice", name: clientName }
   );
 }
 
